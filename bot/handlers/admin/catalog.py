@@ -4,6 +4,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Optional
 
 from aiogram import F, Router
+from aiogram.filters import or_f
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
@@ -465,7 +466,7 @@ async def admin_dessert_edit_start(
 
 @router.message(
     EditDessertStates.enter_value,
-    (F.photo | StateTextFilter()),
+    or_f(F.photo, StateTextFilter()),
 )
 async def admin_dessert_edit_value(
     message: Message,
@@ -975,7 +976,7 @@ async def admin_add_dessert_skip_photo(
 
 @router.message(
     AddDessertStates.upload_photo,
-    (F.photo | StateTextFilter()),
+    or_f(F.photo, StateTextFilter()),
 )
 async def admin_add_dessert_photo(
     message: Message,
