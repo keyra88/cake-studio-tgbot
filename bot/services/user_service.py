@@ -17,7 +17,7 @@ async def ensure_user(
     full_name: str,
     username: Optional[str] = None,
 ) -> User:
-    """Create or update a User row for the given Telegram user."""
+    """Register a Telegram user and refresh their username and missing profile name."""
     user = await session.get(User, user_id)
     if user is None:
         user = User(
@@ -30,7 +30,7 @@ async def ensure_user(
         await session.flush()
     else:
         changed = False
-        if user.full_name != full_name:
+        if not user.full_name and full_name:
             user.full_name = full_name
             changed = True
         if username and user.username != username:

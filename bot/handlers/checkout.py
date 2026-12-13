@@ -36,7 +36,6 @@ from bot.services.order_service import (
     get_order,
 )
 from bot.services.profile_service import (
-    get_profile,
     update_profile_name,
     update_profile_phone,
 )
@@ -171,7 +170,7 @@ async def checkout_start(
         )
         return
 
-    await ensure_user(
+    user = await ensure_user(
         session,
         user_id=callback.from_user.id,
         full_name=callback.from_user.full_name,
@@ -200,9 +199,8 @@ async def checkout_start(
         )
         return
 
-    user = await get_profile(session, callback.from_user.id)
-    has_name = bool(user and user.full_name)
-    has_phone = bool(user and user.phone_number)
+    has_name = bool(user.full_name)
+    has_phone = bool(user.phone_number)
     expires_iso = expires_at.isoformat() if expires_at else None
 
     await state.update_data(

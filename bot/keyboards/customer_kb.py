@@ -9,6 +9,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from bot.database.models import Category, Dessert, Order, PickupSlot
+from bot.keyboards import CallbackString
 from bot.keyboards.pagination import (
     add_nav_row,
     add_pagination_row,
@@ -31,7 +32,7 @@ class DessertCB(CallbackData, prefix="ds"):
 
 class BookingCB(CallbackData, prefix="bk"):
     action: str
-    value: str = ""
+    value: CallbackString = ""
 
 
 class MyOrderCB(CallbackData, prefix="mo"):

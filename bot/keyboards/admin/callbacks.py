@@ -6,6 +6,7 @@ from aiogram.filters.callback_data import CallbackData
 from aiogram.types import InlineKeyboardMarkup
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
+from bot.keyboards import CallbackString
 from bot.keyboards.pagination import ADMIN_MAIN_CB, add_nav_row
 
 
@@ -36,7 +37,7 @@ class AdminOrderCB(CallbackData, prefix="aor"):
     action: str
     id: int = 0
     page: int = 0
-    status: str = ""
+    status: CallbackString = ""
 
 
 class ManageAdminCB(CallbackData, prefix="ma"):
@@ -52,7 +53,7 @@ class AdminSlotCB(CallbackData, prefix="asl"):
 
 class AdminRevenueCB(CallbackData, prefix="arev"):
     action: str
-    period: str = ""
+    period: CallbackString = ""
     page: int = 0
 
 

@@ -9,6 +9,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from bot.database.models import Notification, NotificationType
+from bot.keyboards import CallbackString
 from bot.keyboards.admin import AdminMenuCB
 from bot.services.notification_service import (
     NOTIFICATION_TYPE_META,
@@ -20,13 +21,13 @@ from bot.services.notification_service import (
 
 class NotifySubCB(CallbackData, prefix="nsub"):
     action: str
-    ntype: str = ""
+    ntype: CallbackString = ""
 
 
 class AdminNotifyCB(CallbackData, prefix="anot"):
     action: str
     id: int = 0
-    ntype: str = ""
+    ntype: CallbackString = ""
 
 
 def customer_notifications_kb(
