@@ -1,10 +1,14 @@
-"""CRUD operations for categories, desserts, and stock."""
+"""CRUD operations for categories, desserts, stock, and showcase settings."""
 
+import asyncio
+import logging
+from dataclasses import dataclass
+from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any, Optional, Sequence
 
-from sqlalchemy import case, delete, func, select, update
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import case, delete, exists, func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
 
 from bot.database.models import (
@@ -16,56 +20,276 @@ from bot.database.models import (
     StoreSettings,
 )
 from bot.utils.cache import app_cache
+from bot.utils.time import studio_naive_to_utc
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_SETTINGS_ID = 1
-_STOCK_VISIBLE_CACHE_KEY = "stock_visible"
+LIST_MODE_AUTO_THRESHOLD = 5
+_STORE_SETTINGS_CACHE_KEY = "store_settings"
+_CATEGORY_ORDER = (
+    Category.sort_order.asc(),
+    func.lower(Category.name),
+    Category.name,
+    Category.id.asc(),
+)
+
+
+@dataclass(frozen=True)
+class _StoreSettingsSnapshot:
+    stock_visible: bool
+    stock_visible_at: Optional[datetime]
+    showcase_list_mode: bool
+
+
+def _ensure_utc(dt: Optional[datetime]) -> Optional[datetime]:
+    if dt is None:
+        return None
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+
+
+def _snapshot_from_row(row: Optional[StoreSettings]) -> _StoreSettingsSnapshot:
+    if row is None:
+        return _StoreSettingsSnapshot(
+            stock_visible=True,
+            stock_visible_at=None,
+            showcase_list_mode=False,
+        )
+    return _StoreSettingsSnapshot(
+        stock_visible=row.stock_visible,
+        stock_visible_at=_ensure_utc(row.stock_visible_at),
+        showcase_list_mode=row.showcase_list_mode,
+    )
+
+
+async def _get_or_create_store_settings(session: AsyncSession) -> StoreSettings:
+    row = await session.get(StoreSettings, DEFAULT_SETTINGS_ID)
+    if row is None:
+        row = StoreSettings(
+            id=DEFAULT_SETTINGS_ID,
+            stock_visible=True,
+            stock_visible_at=None,
+            showcase_list_mode=False,
+        )
+        session.add(row)
+        await session.flush()
+    return row
+
+
+def _cache_settings(session: AsyncSession, row: Optional[StoreSettings]) -> _StoreSettingsSnapshot:
+    snap = _snapshot_from_row(row)
+    app_cache.set(_STORE_SETTINGS_CACHE_KEY, session, snap)
+    return snap
+
+
+async def _get_settings_snapshot(session: AsyncSession) -> _StoreSettingsSnapshot:
+    hit, cached = app_cache.get(_STORE_SETTINGS_CACHE_KEY, session)
+    if hit and isinstance(cached, _StoreSettingsSnapshot):
+        return cached
+    row = await session.get(StoreSettings, DEFAULT_SETTINGS_ID)
+    return _cache_settings(session, row)
+
+
+async def _activate_due_stock_visibility(session: AsyncSession) -> None:
+    row = await session.get(StoreSettings, DEFAULT_SETTINGS_ID)
+    if row is not None and not row.stock_visible:
+        row.stock_visible = True
+        row.stock_visible_at = None
+        await session.flush()
+    _cache_settings(session, row)
 
 
 async def is_stock_visible(session: AsyncSession) -> bool:
-    """Return whether entered stock quantities are visible to customers."""
-    hit, cached = app_cache.get(_STOCK_VISIBLE_CACHE_KEY, session)
-    if hit:
-        return bool(cached)
+    """Return whether stock is visible to customers, activating due schedules."""
+    snap = await _get_settings_snapshot(session)
+    if (
+        not snap.stock_visible
+        and snap.stock_visible_at is not None
+        and datetime.now(timezone.utc) >= snap.stock_visible_at
+    ):
+        await _activate_due_stock_visibility(session)
+        return True
+    return snap.stock_visible
 
-    settings_row = await session.get(StoreSettings, DEFAULT_SETTINGS_ID)
-    visible = settings_row.stock_visible if settings_row is not None else True
-    app_cache.set(_STOCK_VISIBLE_CACHE_KEY, session, visible)
-    return visible
+
+async def get_stock_visible_at(session: AsyncSession) -> Optional[datetime]:
+    """Return scheduled UTC activation time if visibility is currently hidden."""
+    if await is_stock_visible(session):
+        return None
+    snap = await _get_settings_snapshot(session)
+    return snap.stock_visible_at
 
 
 async def toggle_stock_visibility(session: AsyncSession) -> bool:
-    """Toggle customer stock visibility and return the new boolean state."""
-    settings_row = await session.get(StoreSettings, DEFAULT_SETTINGS_ID)
-    if settings_row is None:
-        settings_row = StoreSettings(
-            id=DEFAULT_SETTINGS_ID, stock_visible=False,
-        )
-        session.add(settings_row)
-    else:
-        settings_row.stock_visible = not settings_row.stock_visible
+    """Toggle customer stock visibility, clearing any pending schedule."""
+    row = await _get_or_create_store_settings(session)
+    row.stock_visible = not row.stock_visible
+    row.stock_visible_at = None
     await session.flush()
-    app_cache.set(_STOCK_VISIBLE_CACHE_KEY, session, settings_row.stock_visible)
-    return settings_row.stock_visible
+    _cache_settings(session, row)
+    return row.stock_visible
+
+
+async def schedule_stock_visibility(
+    session: AsyncSession,
+    visible_at: datetime,
+) -> StoreSettings:
+    """Hide stock until ``visible_at`` and schedule automatic activation."""
+    row = await _get_or_create_store_settings(session)
+    row.stock_visible = False
+    row.stock_visible_at = studio_naive_to_utc(visible_at)
+    await session.flush()
+    _cache_settings(session, row)
+    return row
+
+
+async def cancel_scheduled_stock_visibility(session: AsyncSession) -> StoreSettings:
+    """Clear scheduled stock visibility activation without revealing stock."""
+    row = await _get_or_create_store_settings(session)
+    row.stock_visible_at = None
+    await session.flush()
+    _cache_settings(session, row)
+    return row
+
+
+async def is_showcase_list_mode(session: AsyncSession) -> bool:
+    """Return whether admin explicitly enabled flat list showcase mode."""
+    snap = await _get_settings_snapshot(session)
+    return snap.showcase_list_mode
+
+
+async def toggle_showcase_mode(session: AsyncSession) -> bool:
+    """Toggle showcase visualization mode between categories and flat list."""
+    row = await _get_or_create_store_settings(session)
+    row.showcase_list_mode = not row.showcase_list_mode
+    await session.flush()
+    _cache_settings(session, row)
+    return row.showcase_list_mode
+
+
+async def process_due_stock_visibility(
+    session_factory: async_sessionmaker,
+) -> bool:
+    """Activate stock visibility in DB when the scheduled time is reached."""
+    now = datetime.now(timezone.utc)
+    activated = False
+    async with session_factory() as session:
+        result = await session.execute(
+            select(StoreSettings)
+            .where(
+                StoreSettings.id == DEFAULT_SETTINGS_ID,
+                StoreSettings.stock_visible.is_(False),
+                StoreSettings.stock_visible_at.is_not(None),
+                StoreSettings.stock_visible_at <= now,
+            )
+            .with_for_update()
+        )
+        row = result.scalar_one_or_none()
+        if row is not None:
+            row.stock_visible = True
+            row.stock_visible_at = None
+            activated = True
+        await session.commit()
+
+    if activated:
+        app_cache.invalidate(_STORE_SETTINGS_CACHE_KEY)
+    return activated
+
+
+async def stock_visibility_scheduler_loop(
+    session_factory: async_sessionmaker,
+    interval: float = 15.0,
+) -> None:
+    """Background loop that reveals stock visibility at the scheduled timestamp."""
+    logger.info("⏰ Stock visibility scheduler started (interval=%ss)", interval)
+    while True:
+        try:
+            activated = await asyncio.wait_for(
+                process_due_stock_visibility(session_factory),
+                timeout=30.0,
+            )
+            if activated:
+                logger.info("🟢 Stock visibility activated on schedule")
+        except asyncio.CancelledError:
+            logger.info("⏰ Stock visibility scheduler stopped")
+            raise
+        except asyncio.TimeoutError:
+            logger.error("Stock visibility scheduler iteration timed out")
+        except Exception:
+            logger.exception("Error in stock visibility scheduler loop")
+        await asyncio.sleep(interval)
 
 
 async def get_categories_with_stock(session: AsyncSession) -> Sequence[Category]:
     """Return categories that have at least one in-stock dessert."""
     if not await is_stock_visible(session):
         return []
+    has_in_stock_dessert = exists(
+        select(1)
+        .select_from(Dessert)
+        .join(Stock, Stock.dessert_id == Dessert.id)
+        .where(
+            Dessert.category_id == Category.id,
+            Stock.quantity > 0,
+        )
+    )
     result = await session.execute(
         select(Category)
-        .join(Dessert, Dessert.category_id == Category.id)
-        .join(Stock, Stock.dessert_id == Dessert.id)
-        .where(Stock.quantity > 0)
-        .distinct()
-        .order_by(Category.name)
+        .where(has_in_stock_dessert)
+        .order_by(*_CATEGORY_ORDER)
     )
     return result.scalars().all()
 
 
+async def get_all_in_stock_desserts(session: AsyncSession) -> Sequence[Dessert]:
+    """Return all desserts with stock > 0 ordered by category order and name."""
+    if not await is_stock_visible(session):
+        return []
+    result = await session.execute(
+        select(Dessert)
+        .join(Stock, Stock.dessert_id == Dessert.id)
+        .join(Category, Category.id == Dessert.category_id)
+        .options(
+            selectinload(Dessert.stock),
+            selectinload(Dessert.category),
+        )
+        .where(Stock.quantity > 0)
+        .order_by(
+            *_CATEGORY_ORDER,
+            func.lower(Dessert.name),
+            Dessert.name,
+            Dessert.id.asc(),
+        )
+    )
+    return result.scalars().all()
+
+
+async def should_use_list_showcase(
+    session: AsyncSession,
+    in_stock_desserts: Optional[Sequence[Dessert]] = None,
+) -> tuple[bool, list[Dessert]]:
+    """Return (use_list_mode, in_stock_desserts) applying auto-list threshold <= 5."""
+    desserts = (
+        list(in_stock_desserts)
+        if in_stock_desserts is not None
+        else list(await get_all_in_stock_desserts(session))
+    )
+    admin_list_mode = await is_showcase_list_mode(session)
+    use_list = admin_list_mode or len(desserts) <= LIST_MODE_AUTO_THRESHOLD
+    return use_list, desserts
+
+
+async def count_in_stock_desserts(session: AsyncSession) -> int:
+    """Count distinct dessert positions currently having stock > 0."""
+    result = await session.execute(
+        select(func.count(Stock.id)).where(Stock.quantity > 0)
+    )
+    return int(result.scalar_one() or 0)
+
+
 async def get_all_categories(session: AsyncSession) -> Sequence[Category]:
     result = await session.execute(
-        select(Category).order_by(Category.name)
+        select(Category).order_by(*_CATEGORY_ORDER)
     )
     return result.scalars().all()
 
@@ -88,7 +312,12 @@ async def get_category_by_name(
 async def create_category(
     session: AsyncSession, name: str,
 ) -> Category:
-    category = Category(name=name)
+    max_order = (
+        await session.execute(
+            select(func.coalesce(func.max(Category.sort_order), -1))
+        )
+    ).scalar_one()
+    category = Category(name=name, sort_order=int(max_order) + 1)
     session.add(category)
     await session.flush()
     return category
@@ -296,14 +525,53 @@ async def get_all_desserts(
 async def get_stock_categories(
     session: AsyncSession,
 ) -> list[tuple[Category, int]]:
-    """Return categories that have at least one dessert with counts."""
+    """Return categories that have at least one dessert with counts, ordered."""
     result = await session.execute(
         select(Category, func.count(Dessert.id))
         .join(Dessert, Dessert.category_id == Category.id)
         .group_by(Category.id)
-        .order_by(func.lower(Category.name), Category.name)
+        .order_by(*_CATEGORY_ORDER)
     )
     return [(cat, int(cnt)) for cat, cnt in result.all()]
+
+
+async def move_stock_category(
+    session: AsyncSession,
+    category_id: int,
+    direction: str,
+) -> Optional[int]:
+    """Move a stock category up or down in display order. Returns new 0-based index."""
+    stock_cats = await get_stock_categories(session)
+    stock_ids = [cat.id for cat, _ in stock_cats]
+    if category_id not in stock_ids:
+        return None
+
+    idx = stock_ids.index(category_id)
+    if direction == "up":
+        if idx == 0:
+            return 0
+        new_idx = idx - 1
+    elif direction == "down":
+        if idx >= len(stock_ids) - 1:
+            return idx
+        new_idx = idx + 1
+    else:
+        return idx
+
+    stock_ids[idx], stock_ids[new_idx] = stock_ids[new_idx], stock_ids[idx]
+
+    all_cats = await get_all_categories(session)
+    stock_set = set(stock_ids)
+    ordered_ids = stock_ids + [c.id for c in all_cats if c.id not in stock_set]
+
+    cats_by_id = {c.id: c for c in all_cats}
+    for pos, cid in enumerate(ordered_ids):
+        cat = cats_by_id.get(cid)
+        if cat is not None and cat.sort_order != pos:
+            cat.sort_order = pos
+
+    await session.flush()
+    return new_idx
 
 
 async def update_stock(

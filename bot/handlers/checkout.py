@@ -756,9 +756,15 @@ async def checkout_confirm(
         reply_markup=main_menu_kb(is_admin=is_admin),
     )
 
+    customer_username = (
+        loaded_order.user.username
+        if loaded_order and loaded_order.user and loaded_order.user.username
+        else callback.from_user.username
+    )
+    username_text = f"@{customer_username}" if customer_username else "—"
     admin_text = (
         f"🔔 <b>Новый заказ #{order.id}</b>\n\n"
-        f"{h(data['customer_name'])}\n"
+        f"{h(data['customer_name'])} ({h(username_text)})\n"
         f"{h(data['customer_phone'])}\n"
         f"🍰 Состав:\n{customer_items_text}\n\n"
         f"Итого: <b>{format_amount(order.total_price)}₽</b>\n"

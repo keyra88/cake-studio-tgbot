@@ -1,16 +1,18 @@
 """Concurrency-safe booking creation, order queries, status updates, and cancellation."""
 
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Optional, Sequence
 
-from sqlalchemy import delete, select
+from sqlalchemy import case, delete, func, literal, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from bot.config import settings
 
 from bot.database.models import (
+    Category,
     Dessert,
     Order,
     OrderItem,
@@ -327,6 +329,195 @@ async def get_all_orders(
         query = query.where(Order.status == status)
     result = await session.execute(query)
     return result.scalars().all()
+
+
+async def get_completed_revenue_stats(
+    session: AsyncSession,
+    start_utc: Optional[datetime] = None,
+    end_utc: Optional[datetime] = None,
+) -> tuple[int, Decimal]:
+    """Return (completed_orders_count, total_revenue) within [start_utc, end_utc)."""
+    query = select(
+        func.count(Order.id),
+        func.coalesce(func.sum(Order.total_price), Decimal("0.00")),
+    ).where(Order.status == OrderStatus.COMPLETED)
+    if start_utc is not None:
+        query = query.where(Order.created_at >= start_utc)
+    if end_utc is not None:
+        query = query.where(Order.created_at < end_utc)
+    count_val, total_val = (await session.execute(query)).one()
+    return int(count_val or 0), Decimal(total_val or Decimal("0.00"))
+
+
+@dataclass(frozen=True)
+class ItemRevenueRow:
+    name: str
+    quantity: int
+    orders_count: int
+    revenue: Decimal
+
+
+@dataclass(frozen=True)
+class CategoryRevenueGroup:
+    category_id: int
+    category_name: str
+    quantity: int
+    revenue: Decimal
+    items: tuple[ItemRevenueRow, ...]
+
+
+@dataclass(frozen=True)
+class DetailedRevenueReport:
+    orders_count: int
+    total_revenue: Decimal
+    categories: tuple[CategoryRevenueGroup, ...]
+
+
+async def get_completed_revenue_breakdown(
+    session: AsyncSession,
+    start_utc: Optional[datetime] = None,
+    end_utc: Optional[datetime] = None,
+) -> DetailedRevenueReport:
+    """Aggregate completed-order revenue by category and dessert in a single SQL query.
+
+    Pre-aggregates ``order_items`` by ``(dessert_id, fallback_name)`` before joining
+    dimension tables (``desserts``, ``categories``) and computing category/grand totals
+    via window functions.
+    """
+    filtered_orders_q = select(Order.id).where(
+        Order.status == OrderStatus.COMPLETED,
+    )
+    if start_utc is not None:
+        filtered_orders_q = filtered_orders_q.where(Order.created_at >= start_utc)
+    if end_utc is not None:
+        filtered_orders_q = filtered_orders_q.where(Order.created_at < end_utc)
+    filtered_orders = filtered_orders_q.cte("filtered_orders")
+
+    fallback_name = case(
+        (OrderItem.dessert_id.is_(None), OrderItem.dessert_name),
+        else_=None,
+    )
+    raw_agg = (
+        select(
+            OrderItem.dessert_id.label("dessert_id"),
+            fallback_name.label("fallback_name"),
+            func.sum(OrderItem.quantity).label("qty"),
+            func.sum(OrderItem.quantity * OrderItem.price_per_item).label("revenue"),
+            func.count(func.distinct(OrderItem.order_id)).label("orders_count"),
+        )
+        .select_from(filtered_orders)
+        .join(OrderItem, OrderItem.order_id == filtered_orders.c.id)
+        .group_by(OrderItem.dessert_id, fallback_name)
+        .cte("raw_agg")
+    )
+
+    cat_id_expr = func.coalesce(Category.id, literal(0))
+    cat_name_expr = func.coalesce(Category.name, literal("Удалённые категории"))
+    cat_sort_expr = func.coalesce(Category.sort_order, literal(2_147_483_647))
+    item_name_expr = func.coalesce(
+        Dessert.name,
+        raw_agg.c.fallback_name,
+        literal("Удалённый десерт"),
+    )
+
+    grouped_items = (
+        select(
+            cat_id_expr.label("category_id"),
+            cat_name_expr.label("category_name"),
+            cat_sort_expr.label("category_sort"),
+            item_name_expr.label("item_name"),
+            func.sum(raw_agg.c.qty).label("item_qty"),
+            func.sum(raw_agg.c.revenue).label("item_revenue"),
+            func.sum(raw_agg.c.orders_count).label("item_orders"),
+        )
+        .select_from(raw_agg)
+        .outerjoin(Dessert, Dessert.id == raw_agg.c.dessert_id)
+        .outerjoin(Category, Category.id == Dessert.category_id)
+        .group_by(cat_id_expr, cat_name_expr, cat_sort_expr, item_name_expr)
+        .cte("grouped_items")
+    )
+
+    category_revenue_expr = func.sum(grouped_items.c.item_revenue).over(
+        partition_by=grouped_items.c.category_id,
+    )
+    category_qty_expr = func.sum(grouped_items.c.item_qty).over(
+        partition_by=grouped_items.c.category_id,
+    )
+    grand_total_expr = func.sum(grouped_items.c.item_revenue).over()
+    orders_count_subq = (
+        select(func.count()).select_from(filtered_orders).scalar_subquery()
+    )
+
+    final_query = (
+        select(
+            grouped_items.c.category_id,
+            grouped_items.c.category_name,
+            grouped_items.c.item_name,
+            grouped_items.c.item_qty,
+            grouped_items.c.item_revenue,
+            grouped_items.c.item_orders,
+            category_qty_expr.label("category_qty"),
+            category_revenue_expr.label("category_revenue"),
+            grand_total_expr.label("grand_total"),
+            orders_count_subq.label("total_orders"),
+        )
+        .order_by(
+            category_revenue_expr.desc(),
+            grouped_items.c.category_sort.asc(),
+            grouped_items.c.category_name.asc(),
+            grouped_items.c.item_revenue.desc(),
+            grouped_items.c.item_name.asc(),
+        )
+    )
+
+    rows = (await session.execute(final_query)).all()
+    if not rows:
+        orders_cnt, total_rev = await get_completed_revenue_stats(
+            session, start_utc=start_utc, end_utc=end_utc,
+        )
+        return DetailedRevenueReport(
+            orders_count=orders_cnt,
+            total_revenue=total_rev,
+            categories=(),
+        )
+
+    total_orders = int(rows[0].total_orders or 0)
+    grand_total = Decimal(rows[0].grand_total or Decimal("0.00"))
+
+    grouped: dict[int, tuple[str, int, Decimal, list[ItemRevenueRow]]] = {}
+    for row in rows:
+        cid = int(row.category_id)
+        if cid not in grouped:
+            grouped[cid] = (
+                row.category_name,
+                int(row.category_qty or 0),
+                Decimal(row.category_revenue or Decimal("0.00")),
+                [],
+            )
+        grouped[cid][3].append(
+            ItemRevenueRow(
+                name=row.item_name,
+                quantity=int(row.item_qty or 0),
+                orders_count=int(row.item_orders or 0),
+                revenue=Decimal(row.item_revenue or Decimal("0.00")),
+            )
+        )
+
+    categories = tuple(
+        CategoryRevenueGroup(
+            category_id=cid,
+            category_name=cname,
+            quantity=cqty,
+            revenue=crev,
+            items=tuple(citems),
+        )
+        for cid, (cname, cqty, crev, citems) in grouped.items()
+    )
+    return DetailedRevenueReport(
+        orders_count=total_orders,
+        total_revenue=grand_total,
+        categories=categories,
+    )
 
 
 def _parse_cancellation_deadline(order: Order) -> Optional[datetime]:

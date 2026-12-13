@@ -1,8 +1,10 @@
 """Customer handlers: showcase browsing, order tracking."""
 
+from typing import Optional
+
 from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot.database.models import OrderStatus
@@ -10,6 +12,7 @@ from bot.keyboards.customer_kb import (
     CategoryCB,
     DessertCB,
     MyOrderCB,
+    all_desserts_list_kb,
     categories_kb,
     customer_nav_kb,
     dessert_card_kb,
@@ -18,12 +21,14 @@ from bot.keyboards.customer_kb import (
     order_detail_kb,
     orders_filter_kb,
 )
+from bot.keyboards.pagination import paginate
 from bot.services.catalog_service import (
     get_categories_with_stock,
     get_category,
     get_dessert,
     get_desserts_by_category,
     is_stock_visible,
+    should_use_list_showcase,
 )
 from bot.services.order_service import (
     can_cancel_order,
@@ -77,22 +82,81 @@ def _build_category_desserts_text(cat_name: str, desserts: list) -> str:
     )
 
 
+def _build_list_desserts_text(desserts: list) -> str:
+    lines = []
+    for d in desserts:
+        qty = d.stock.quantity if d.stock else 0
+        price_str = format_price_html(d.price, d.discount_price)
+        prefix = "🔥 " if d.has_discount else "• "
+        cat_part = f"{h(d.category.name)}: " if d.category else ""
+        lines.append(
+            f"{prefix}{cat_part}<b>{h(d.name)}</b> — {price_str} "
+            f"(🧁{NBSP}{format_qty(qty)})"
+        )
+    return (
+        "🍰 <b>Витрина дня</b>\n\n"
+        + "\n".join(lines)
+        + "\n\nВыберите десерт:"
+    )
+
+
+async def render_showcase(
+    target_msg: Message,
+    session: AsyncSession,
+    *,
+    page: int = 0,
+    edit: bool = False,
+    empty_reply_markup: Optional[InlineKeyboardMarkup] = None,
+) -> None:
+    """Render showcase in either category mode or flat list mode."""
+    use_list, in_stock_desserts = await should_use_list_showcase(session)
+    if not in_stock_desserts:
+        await safe_edit_or_send(
+            target_msg,
+            "😔 Пока нет доступных десертов. Загляните позже!",
+            reply_markup=empty_reply_markup,
+            edit=edit,
+        )
+        return
+
+    if use_list:
+        page_items, _, _ = paginate(in_stock_desserts, page)
+        if not page_items and page > 0:
+            page = 0
+            page_items, _, _ = paginate(in_stock_desserts, page)
+        await safe_edit_or_send(
+            target_msg,
+            _build_list_desserts_text(page_items),
+            reply_markup=all_desserts_list_kb(in_stock_desserts, page=page),
+            edit=edit,
+        )
+        return
+
+    categories = list(await get_categories_with_stock(session))
+    if not categories:
+        await safe_edit_or_send(
+            target_msg,
+            "😔 Пока нет доступных категорий. Загляните позже!",
+            reply_markup=empty_reply_markup,
+            edit=edit,
+        )
+        return
+
+    await safe_edit_or_send(
+        target_msg,
+        "🍰 <b>Витрина дня</b>\n\nВыберите категорию:",
+        reply_markup=categories_kb(categories, page=page),
+        edit=edit,
+    )
+
+
 @router.message(F.text == "🍰 Витрина дня")
 async def show_showcase(
     message: Message, state: FSMContext, session: AsyncSession,
 ) -> None:
     await state.clear()
     await release_user_reservations(session, message.from_user.id)
-    categories = await get_categories_with_stock(session)
-    if not categories:
-        await message.answer(
-            "😔 Пока нет доступных категорий. Загляните позже!"
-        )
-        return
-    await message.answer(
-        "🍰 <b>Витрина дня</b>\n\nВыберите категорию:",
-        reply_markup=categories_kb(list(categories)),
-    )
+    await render_showcase(message, session, page=0, edit=False)
 
 
 @router.callback_query(CategoryCB.filter(F.action == "list"))
@@ -103,21 +167,8 @@ async def on_category_page(
     session: AsyncSession,
 ) -> None:
     await state.clear()
-    categories = await get_categories_with_stock(session)
-    if not categories:
-        await safe_edit_or_send(
-            callback.message,
-            "😔 Пока нет доступных категорий. Загляните позже!",
-        )
-        await callback.answer()
-        return
-    await safe_edit_or_send(
-        callback.message,
-        "🍰 <b>Витрина дня</b>\n\nВыберите категорию:",
-        reply_markup=categories_kb(
-            list(categories),
-            page=callback_data.page,
-        ),
+    await render_showcase(
+        callback.message, session, page=callback_data.page, edit=True,
     )
     await callback.answer()
 
@@ -161,6 +212,13 @@ async def on_dessert_page(
     session: AsyncSession,
 ) -> None:
     await state.clear()
+    if callback_data.cat_id == 0:
+        await render_showcase(
+            callback.message, session, page=callback_data.page, edit=True,
+        )
+        await callback.answer()
+        return
+
     if not await is_stock_visible(session):
         await callback.answer(
             "Витрина сейчас обновляется. Загляните позже! 😔",

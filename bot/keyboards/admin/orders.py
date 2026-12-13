@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Sequence
 
-from aiogram.types import InlineKeyboardMarkup
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from bot.database.models import Order
@@ -45,6 +45,10 @@ def admin_orders_filter_kb() -> InlineKeyboardMarkup:
         callback_data=AdminOrderCB(action="by_status", status="ALL"),
     )
     builder.adjust(2, 2, 2)
+    builder.row(InlineKeyboardButton(
+        text="🔍 Найти заказ по ID",
+        callback_data=AdminOrderCB(action="search").pack(),
+    ))
     add_nav_row(builder, AdminMenuCB(action="main").pack())
     return builder.as_markup()
 

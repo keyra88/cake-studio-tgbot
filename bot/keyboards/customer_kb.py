@@ -103,6 +103,41 @@ def desserts_kb(
     return builder.as_markup()
 
 
+def all_desserts_list_kb(
+    desserts: Sequence[Dessert],
+    page: int = 0,
+) -> InlineKeyboardMarkup:
+    """Flat list showcase keyboard (cat_id=0 marks list mode)."""
+    builder = InlineKeyboardBuilder()
+    page_items, has_prev, has_next = paginate(desserts, page)
+
+    for d in page_items:
+        prefix = "🔥 " if d.has_discount else ""
+        builder.button(
+            text=f"{prefix}{d.name}",
+            callback_data=DessertCB(
+                action="view", id=d.id, cat_id=0, page=page,
+            ),
+        )
+    builder.adjust(1)
+
+    add_pagination_row(
+        builder,
+        has_prev,
+        has_next,
+        DessertCB(action="list_page", cat_id=0, page=page - 1).pack() if has_prev else None,
+        DessertCB(action="list_page", cat_id=0, page=page + 1).pack() if has_next else None,
+        prev_text="◀️ Назад",
+        next_text="Вперёд ▶️",
+    )
+
+    builder.row(InlineKeyboardButton(
+        text="🔘 В меню",
+        callback_data="go_main_menu",
+    ))
+    return builder.as_markup()
+
+
 def dessert_card_kb(
     dessert_id: int,
     cat_id: int,

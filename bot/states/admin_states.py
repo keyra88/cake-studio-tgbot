@@ -1,4 +1,4 @@
-"""FSM states for admin catalog, stock management, and order flows."""
+"""FSM states for admin catalog, stock management, order, and revenue flows."""
 
 from aiogram.fsm.state import State, StatesGroup
 
@@ -28,8 +28,16 @@ class StockUpdateStates(StatesGroup):
     enter_quantity = State()
 
 
+class ScheduleStockVisibilityStates(StatesGroup):
+    enter_datetime = State()
+
+
 class ApproveOrderStates(StatesGroup):
     enter_pickup_date = State()
+
+
+class SearchOrderStates(StatesGroup):
+    enter_order_id = State()
 
 
 class ManageAdminStates(StatesGroup):
@@ -43,6 +51,7 @@ class DiscountDessertStates(StatesGroup):
 class CreateNotificationStates(StatesGroup):
     select_type = State()
     enter_text = State()
+    upload_photo = State()
     select_send_mode = State()
     enter_scheduled_at = State()
     confirm = State()
@@ -54,3 +63,7 @@ class AddSlotStates(StatesGroup):
 
 class EditSlotStates(StatesGroup):
     enter_time = State()
+
+
+class RevenuePeriodStates(StatesGroup):
+    enter_period = State()

@@ -19,6 +19,7 @@ from bot.middlewares.throttling import (
     ThrottlingMiddleware,
     UserLockMiddleware,
 )
+from bot.services.catalog_service import stock_visibility_scheduler_loop
 from bot.services.notification_service import notification_scheduler_loop
 from bot.services.reservation_service import reservation_cleanup_loop
 
@@ -142,13 +143,19 @@ async def main() -> None:
         name="reservation_cleanup_loop",
     )
     _attach_background_monitor(reservation_task, "reservation_cleanup_loop")
+    visibility_task = asyncio.create_task(
+        stock_visibility_scheduler_loop(async_session_factory),
+        name="stock_visibility_scheduler_loop",
+    )
+    _attach_background_monitor(visibility_task, "stock_visibility_scheduler_loop")
     logger.info("🤖 Bot starting …")
     try:
         await dp.start_polling(bot)
     finally:
         scheduler_task.cancel()
         reservation_task.cancel()
-        for task in (scheduler_task, reservation_task):
+        visibility_task.cancel()
+        for task in (scheduler_task, reservation_task, visibility_task):
             try:
                 await task
             except asyncio.CancelledError:

@@ -14,6 +14,7 @@ from bot.services.notification_service import (
     NOTIFICATION_TYPE_META,
     NOTIFICATION_TYPE_ORDER,
     format_scheduled_dt,
+    notification_plain_snippet,
 )
 
 
@@ -128,6 +129,25 @@ def admin_notify_nav_kb(back_action: str) -> InlineKeyboardMarkup:
     return builder.as_markup()
 
 
+def admin_notify_photo_kb() -> InlineKeyboardMarkup:
+    builder = InlineKeyboardBuilder()
+    builder.row(InlineKeyboardButton(
+        text="⏭ Пропустить",
+        callback_data=AdminNotifyCB(action="skip_photo").pack(),
+    ))
+    builder.row(
+        InlineKeyboardButton(
+            text="🔙 Назад",
+            callback_data=AdminNotifyCB(action="back_text").pack(),
+        ),
+        InlineKeyboardButton(
+            text="🔘 В меню",
+            callback_data=AdminMenuCB(action="main").pack(),
+        ),
+    )
+    return builder.as_markup()
+
+
 def admin_notify_send_mode_kb() -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.row(InlineKeyboardButton(
@@ -141,7 +161,7 @@ def admin_notify_send_mode_kb() -> InlineKeyboardMarkup:
     builder.row(
         InlineKeyboardButton(
             text="🔙 Назад",
-            callback_data=AdminNotifyCB(action="back_text").pack(),
+            callback_data=AdminNotifyCB(action="back_photo").pack(),
         ),
         InlineKeyboardButton(
             text="🔘 В меню",
@@ -183,11 +203,10 @@ def admin_scheduled_notifications_kb(
             if notif.scheduled_at
             else "—"
         )
-        snippet = notif.text.replace("\n", " ")
-        if len(snippet) > 22:
-            snippet = snippet[:22] + "…"
+        snippet = notification_plain_snippet(notif.text)
+        photo_mark = "📷 " if notif.photo_file_id else ""
         builder.button(
-            text=f"{meta['emoji']} {dt_str} | {snippet}",
+            text=f"{meta['emoji']} {photo_mark}{dt_str} | {snippet}",
             callback_data=AdminNotifyCB(action="view", id=notif.id),
         )
     builder.adjust(1)

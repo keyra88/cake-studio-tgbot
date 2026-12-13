@@ -50,6 +50,12 @@ class AdminSlotCB(CallbackData, prefix="asl"):
     day_offset: int = 0
 
 
+class AdminRevenueCB(CallbackData, prefix="arev"):
+    action: str
+    period: str = ""
+    page: int = 0
+
+
 def admin_main_kb(is_super_admin: bool = False) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     builder.button(text="📋 Каталог", callback_data=AdminMenuCB(action="catalog"))
@@ -71,6 +77,10 @@ def admin_main_kb(is_super_admin: bool = False) -> InlineKeyboardMarkup:
         text="🕐 Время доставки",
         callback_data=AdminMenuCB(action="pickup_slots"),
     )
+    builder.button(
+        text="💰 Выручка",
+        callback_data=AdminMenuCB(action="revenue"),
+    )
     if is_super_admin:
         builder.button(
             text="👥 Управление админами",
@@ -81,9 +91,9 @@ def admin_main_kb(is_super_admin: bool = False) -> InlineKeyboardMarkup:
         callback_data="go_main_menu",
     )
     if is_super_admin:
-        builder.adjust(2, 2, 2, 1, 1, 1)
+        builder.adjust(2, 2, 2, 2, 1, 1)
     else:
-        builder.adjust(2, 2, 2, 1, 1)
+        builder.adjust(2, 2, 2, 2, 1)
     return builder.as_markup()
 
 

@@ -18,6 +18,9 @@ from bot.states.admin_states import (
     EditCategoryStates,
     EditSlotStates,
     ManageAdminStates,
+    RevenuePeriodStates,
+    ScheduleStockVisibilityStates,
+    SearchOrderStates,
     StockUpdateStates,
 )
 
@@ -70,10 +73,13 @@ async def admin_panel_cb(
         AddDessertStates.enter_description,
         AddDessertStates.enter_price,
         StockUpdateStates.enter_quantity,
+        ScheduleStockVisibilityStates.enter_datetime,
         ApproveOrderStates.enter_pickup_date,
+        SearchOrderStates.enter_order_id,
         ManageAdminStates.enter_user_id,
         AddSlotStates.enter_time,
         EditSlotStates.enter_time,
+        RevenuePeriodStates.enter_period,
     ),
     ~F.text,
 )

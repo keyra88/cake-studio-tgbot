@@ -23,11 +23,12 @@ from bot.services.order_service import (
     get_order,
     update_order_status,
 )
-from bot.states.admin_states import ApproveOrderStates
+from bot.states.admin_states import ApproveOrderStates, SearchOrderStates
 from bot.texts import order_status_message
 from bot.utils.formatting import format_amount, format_order_item_line, h
 from bot.utils.telegram import safe_send_message
 from bot.utils.time import STUDIO_TZ
+from bot.utils.validation import parse_qty
 
 router = Router()
 
@@ -102,12 +103,77 @@ def _format_admin_order_text(
 
 
 @router.callback_query(AdminMenuCB.filter(F.action == "orders"))
-async def admin_orders(callback: CallbackQuery) -> None:
+async def admin_orders(
+    callback: CallbackQuery,
+    state: FSMContext,
+) -> None:
+    await state.clear()
     await callback.message.edit_text(
-        "<b>Заказы</b>\n\nВыберите статус для просмотра:",
+        "<b>Заказы</b>\n\nВыберите статус для просмотра или найдите заказ по ID:",
         reply_markup=admin_orders_filter_kb(),
     )
     await callback.answer()
+
+
+@router.callback_query(AdminOrderCB.filter(F.action == "search"))
+async def admin_order_search_start(
+    callback: CallbackQuery,
+    state: FSMContext,
+) -> None:
+    back_cb = AdminMenuCB(action="orders").pack()
+    await state.set_state(SearchOrderStates.enter_order_id)
+    await callback.message.edit_text(
+        "🔍 <b>Поиск заказа по ID</b>\n\n"
+        "Введите номер заказа (например: <code>42</code> или <code>#42</code>):",
+        reply_markup=admin_back_kb(back_cb),
+    )
+    await callback.answer()
+
+
+@router.message(SearchOrderStates.enter_order_id, StateTextFilter())
+async def admin_order_search_result(
+    message: Message,
+    state: FSMContext,
+    session: AsyncSession,
+) -> None:
+    back_cb = AdminMenuCB(action="orders").pack()
+    if message.text == "❌ Отмена":
+        await state.clear()
+        await message.answer(
+            "❌ Поиск отменён.",
+            reply_markup=admin_back_kb(back_cb),
+        )
+        return
+
+    raw = (message.text or "").strip().lstrip("#").strip()
+    order_id = parse_qty(raw, lo=1, hi=1_000_000_000)
+    if order_id is None:
+        await message.answer(
+            "⚠️ Введите корректный числовой ID заказа (например: <code>42</code>):",
+            reply_markup=admin_back_kb(back_cb),
+        )
+        return
+
+    order = await get_order(session, order_id)
+    if not order:
+        await message.answer(
+            f"⚠️ Заказ <b>#{order_id}</b> не найден.\n"
+            "Введите другой номер или вернитесь назад:",
+            reply_markup=admin_back_kb(back_cb),
+        )
+        return
+
+    await state.clear()
+    status_text = STATUS_LABELS.get(order.status.value, order.status.value)
+    text = _format_admin_order_text(
+        order, status_text, include_username=True, include_comment=True,
+    )
+    await message.answer(
+        text,
+        reply_markup=admin_order_actions_kb(
+            order.id, order.status.value, back_status="ALL",
+        ),
+    )
 
 
 @router.callback_query(AdminOrderCB.filter(F.action == "by_status"))
@@ -214,7 +280,12 @@ async def admin_order_set_status(
         loaded_order = await get_order(session, callback_data.id)
         if loaded_order:
             await callback.message.edit_text(
-                _format_admin_order_text(loaded_order, actual_status_text),
+                _format_admin_order_text(
+                    loaded_order,
+                    actual_status_text,
+                    include_username=True,
+                    include_comment=True,
+                ),
                 reply_markup=admin_order_actions_kb(
                     loaded_order.id, loaded_order.status.value,
                 ),
@@ -224,7 +295,12 @@ async def admin_order_set_status(
     await callback.answer(f"Статус обновлён: {actual_status_text}")
 
     order = await get_order(session, callback_data.id)
-    text = _format_admin_order_text(order, actual_status_text)
+    text = _format_admin_order_text(
+        order,
+        actual_status_text,
+        include_username=True,
+        include_comment=True,
+    )
     await callback.message.edit_text(
         text,
         reply_markup=admin_order_actions_kb(order.id, order.status.value),

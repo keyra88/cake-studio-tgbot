@@ -22,12 +22,10 @@ from bot.keyboards.cart_kb import (
 from bot.keyboards.common_kb import main_menu_kb
 from bot.keyboards.customer_kb import (
     DessertCB,
-    categories_kb,
     customer_nav_kb,
 )
 from bot.services.cart_service import CartService
 from bot.services.catalog_service import (
-    get_categories_with_stock,
     get_dessert,
     get_desserts_by_ids,
     is_stock_visible,
@@ -720,19 +718,16 @@ async def add_to_cart_quantity(
 async def go_to_showcase_cb(
     callback: CallbackQuery, state: FSMContext, session: AsyncSession,
 ) -> None:
+    from bot.handlers.customer import render_showcase
+
     await state.clear()
     await release_user_reservations(session, callback.from_user.id)
-    categories = await get_categories_with_stock(session)
-    if not categories:
-        await callback.message.edit_text(
-            "😔 Пока нет доступных категорий. Загляните позже!",
-            reply_markup=customer_nav_kb("crt:view"),
-        )
-        await callback.answer()
-        return
-    await callback.message.edit_text(
-        "🍰 <b>Витрина дня</b>\n\nВыберите категорию:",
-        reply_markup=categories_kb(list(categories)),
+    await render_showcase(
+        callback.message,
+        session,
+        page=0,
+        edit=True,
+        empty_reply_markup=customer_nav_kb("crt:view"),
     )
     await callback.answer()
 

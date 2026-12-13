@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import html
 import logging
+import re
 from datetime import datetime, timezone
 from typing import Optional, Sequence
 
@@ -23,9 +24,12 @@ from bot.database.models import (
     NotificationSubscription,
     NotificationType,
 )
+from bot.utils.telegram import CAPTION_LIMIT
 from bot.utils.time import to_studio_tz
 
 logger = logging.getLogger(__name__)
+
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
 
 NOTIFICATION_TYPE_ORDER: tuple[NotificationType, ...] = (
     NotificationType.ARRIVALS,
@@ -61,10 +65,25 @@ NOTIFICATION_TYPE_META: dict[NotificationType, dict[str, str]] = {
 }
 
 
-def format_notification_message(ntype: NotificationType, text: str) -> str:
+def format_notification_message(
+    ntype: NotificationType,
+    text: str,
+    *,
+    is_html: bool = False,
+) -> str:
     """Format notification text with type header for delivery to subscribers."""
     meta = NOTIFICATION_TYPE_META[ntype]
-    return f"{meta['emoji']} <b>{meta['title']}</b>\n\n{html.escape(text)}"
+    body = text if is_html else html.escape(text)
+    return f"{meta['emoji']} <b>{meta['title']}</b>\n\n{body}"
+
+
+def notification_plain_snippet(text: str, max_len: int = 22) -> str:
+    """Strip HTML tags for short plain-text button labels."""
+    plain = html.unescape(_HTML_TAG_RE.sub("", text)).replace("\n", " ").strip()
+    plain = " ".join(plain.split())
+    if len(plain) > max_len:
+        return plain[:max_len] + "…"
+    return plain or "…"
 
 
 def format_scheduled_dt(dt: datetime) -> str:
@@ -142,11 +161,15 @@ async def create_notification(
     created_by: int,
     scheduled_at: Optional[datetime] = None,
     status: NotificationStatus = NotificationStatus.SCHEDULED,
+    photo_file_id: Optional[str] = None,
+    is_html: bool = True,
 ) -> Notification:
     """Create a notification record."""
     notification = Notification(
         notification_type=ntype,
         text=text,
+        photo_file_id=photo_file_id,
+        is_html=is_html,
         status=status,
         scheduled_at=scheduled_at,
         created_by=created_by,
@@ -194,12 +217,29 @@ DISPATCH_SEND_DELAY = 0.04
 SCHEDULER_ITERATION_TIMEOUT = 300.0
 
 
+async def _deliver_one(
+    bot: Bot,
+    uid: int,
+    payload: str,
+    photo_file_id: Optional[str],
+) -> None:
+    if photo_file_id:
+        if len(payload) <= CAPTION_LIMIT:
+            await bot.send_photo(uid, photo=photo_file_id, caption=payload)
+        else:
+            await bot.send_photo(uid, photo=photo_file_id)
+            await bot.send_message(uid, payload)
+    else:
+        await bot.send_message(uid, payload)
+
+
 async def _send_to_subscribers(
     bot: Bot,
     notification_id: int,
     payload: str,
     subscriber_ids: Sequence[int],
     *,
+    photo_file_id: Optional[str] = None,
     send_delay: float = DISPATCH_SEND_DELAY,
 ) -> tuple[int, list[int]]:
     """Deliver a notification over Telegram API without holding any DB transaction."""
@@ -209,12 +249,12 @@ async def _send_to_subscribers(
         if idx > 0 and send_delay > 0:
             await asyncio.sleep(send_delay)
         try:
-            await bot.send_message(uid, payload)
+            await _deliver_one(bot, uid, payload, photo_file_id)
             sent_count += 1
         except TelegramRetryAfter as exc:
             await asyncio.sleep(exc.retry_after)
             try:
-                await bot.send_message(uid, payload)
+                await _deliver_one(bot, uid, payload, photo_file_id)
                 sent_count += 1
             except TelegramForbiddenError:
                 blocked_user_ids.append(uid)
@@ -249,7 +289,7 @@ async def _send_to_subscribers(
 async def claim_notification_for_sending(
     session: AsyncSession,
     notification_id: int,
-) -> Optional[tuple[int, str, list[int]]]:
+) -> Optional[tuple[int, str, Optional[str], list[int]]]:
     """Transition a SCHEDULED notification to SENDING and load its recipients."""
     result = await session.execute(
         select(Notification)
@@ -268,10 +308,12 @@ async def claim_notification_for_sending(
         session, notification.notification_type,
     )
     payload = format_notification_message(
-        notification.notification_type, notification.text,
+        notification.notification_type,
+        notification.text,
+        is_html=notification.is_html,
     )
     await session.flush()
-    return notification.id, payload, subscriber_ids
+    return notification.id, payload, notification.photo_file_id, subscriber_ids
 
 
 async def finalize_notification_dispatch(
@@ -306,6 +348,7 @@ async def complete_notification_dispatch(
     payload: str,
     subscriber_ids: Sequence[int],
     *,
+    photo_file_id: Optional[str] = None,
     send_delay: float = DISPATCH_SEND_DELAY,
 ) -> int:
     """Send messages outside DB transactions, then persist delivery result."""
@@ -314,6 +357,7 @@ async def complete_notification_dispatch(
         notification_id,
         payload,
         subscriber_ids,
+        photo_file_id=photo_file_id,
         send_delay=send_delay,
     )
     async with session_factory() as session:
@@ -338,13 +382,14 @@ async def dispatch_notification(
     if claimed is None:
         return None
 
-    claimed_id, payload, subscriber_ids = claimed
+    claimed_id, payload, photo_file_id, subscriber_ids = claimed
     return await complete_notification_dispatch(
         bot,
         session_factory,
         claimed_id,
         payload,
         subscriber_ids,
+        photo_file_id=photo_file_id,
         send_delay=send_delay,
     )
 
@@ -357,7 +402,7 @@ async def process_due_notifications(
 ) -> int:
     """Claim due notifications as SENDING, dispatch over API, and mark each SENT."""
     now = datetime.now(timezone.utc)
-    claimed_items: list[tuple[int, str, list[int]]] = []
+    claimed_items: list[tuple[int, str, Optional[str], list[int]]] = []
     subscribers_by_type: dict[NotificationType, list[int]] = {}
 
     async with session_factory() as session:
@@ -380,20 +425,30 @@ async def process_due_notifications(
                 subscribers_by_type[ntype] = await get_subscriber_ids(
                     session, ntype,
                 )
-            payload = format_notification_message(ntype, notification.text)
+            payload = format_notification_message(
+                ntype,
+                notification.text,
+                is_html=notification.is_html,
+            )
             claimed_items.append(
-                (notification.id, payload, list(subscribers_by_type[ntype])),
+                (
+                    notification.id,
+                    payload,
+                    notification.photo_file_id,
+                    list(subscribers_by_type[ntype]),
+                ),
             )
         await session.commit()
 
     dispatched = 0
-    for notif_id, payload, subscriber_ids in claimed_items:
+    for notif_id, payload, photo_file_id, subscriber_ids in claimed_items:
         await complete_notification_dispatch(
             bot,
             session_factory,
             notif_id,
             payload,
             subscriber_ids,
+            photo_file_id=photo_file_id,
             send_delay=send_delay,
         )
         dispatched += 1

@@ -6,6 +6,7 @@ from bot.keyboards.admin.callbacks import (
     AdminDessertCB,
     AdminMenuCB,
     AdminOrderCB,
+    AdminRevenueCB,
     AdminSlotCB,
     AdminStockCB,
     ManageAdminCB,
@@ -29,6 +30,10 @@ from bot.keyboards.admin.orders import (
     admin_orders_filter_kb,
     admin_orders_kb,
 )
+from bot.keyboards.admin.revenue import (
+    admin_revenue_menu_kb,
+    admin_revenue_result_kb,
+)
 from bot.keyboards.admin.slots import (
     admin_pickup_slots_kb,
     admin_slot_actions_kb,
@@ -39,6 +44,7 @@ from bot.keyboards.admin.slots import (
 from bot.keyboards.admin.stock import (
     admin_stock_categories_kb,
     admin_stock_kb,
+    admin_stock_reorder_kb,
 )
 from bot.keyboards.pagination import ITEMS_PER_PAGE
 
@@ -48,6 +54,7 @@ __all__ = [
     "AdminDessertCB",
     "AdminMenuCB",
     "AdminOrderCB",
+    "AdminRevenueCB",
     "AdminSlotCB",
     "AdminStockCB",
     "ManageAdminCB",
@@ -67,11 +74,14 @@ __all__ = [
     "admin_orders_filter_kb",
     "admin_orders_kb",
     "admin_pickup_slots_kb",
+    "admin_revenue_menu_kb",
+    "admin_revenue_result_kb",
     "admin_slot_actions_kb",
     "admin_slot_added_kb",
     "admin_slot_day_kb",
     "admin_slot_delete_confirm_kb",
     "admin_stock_categories_kb",
     "admin_stock_kb",
+    "admin_stock_reorder_kb",
     "manage_admins_kb",
 ]

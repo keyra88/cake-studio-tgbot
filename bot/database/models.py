@@ -13,6 +13,7 @@ from sqlalchemy import (
     Enum,
     ForeignKey,
     Index,
+    Integer,
     Numeric,
     String,
     Text,
@@ -79,6 +80,9 @@ class Category(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(String(255), unique=True)
+    sort_order: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0",
+    )
 
     desserts: Mapped[list["Dessert"]] = relationship(
         back_populates="category", lazy="raise",
@@ -305,6 +309,12 @@ class StoreSettings(Base):
     stock_visible: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default="true",
     )
+    stock_visible_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True,
+    )
+    showcase_list_mode: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false",
+    )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),
@@ -328,6 +338,12 @@ class Notification(Base):
         Enum(NotificationType, name="notification_type"),
     )
     text: Mapped[str] = mapped_column(Text)
+    photo_file_id: Mapped[Optional[str]] = mapped_column(
+        String(255), nullable=True,
+    )
+    is_html: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default="false",
+    )
     status: Mapped[NotificationStatus] = mapped_column(
         Enum(NotificationStatus, name="notification_status"),
         default=NotificationStatus.SCHEDULED,
